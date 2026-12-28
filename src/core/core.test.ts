@@ -106,6 +106,7 @@ describe('value inspection', () => {
     const blocked = new Proxy({}, { ownKeys() { throw error; } });
     expect(formatValue(error)).toBe('TypeError: service unavailable');
     expect(JSON.parse(stringifyValue(error))).toBe('TypeError: service unavailable');
+    expect(searchTree(error, 'service unavailable').matches.has('')).toBe(true);
     expect(inspectCollection(blocked).error?.message).toBe('service unavailable');
     expect(JSON.parse(stringifyValue(blocked))).toBe('[Unavailable: service unavailable]');
 
@@ -115,6 +116,24 @@ describe('value inspection', () => {
     expect(JSON.parse(stringifyValue(error))).toBe('TypeError: ');
     expect(inspectCollection(blocked).error?.message).toBe('Unknown error');
     expect(reads).toBe(0);
+  });
+
+  it.each(['repeated', 'fresh'])('bounds %s proxy prototypes during inspection', mode => {
+    let hops = 0;
+    const handler: ProxyHandler<object> = {
+      getPrototypeOf() {
+        // Fail safely even if a regression removes the traversal bound.
+        if (++hops > 256) throw new Error('test safety stop');
+        if (hops === 1) return Error.prototype;
+        return mode === 'fresh' ? new Proxy({}, handler) : error;
+      },
+    };
+    const error = new Proxy({}, handler);
+    const blocked = new Proxy({}, { ownKeys() { throw error; } });
+    expect(inspectCollection(blocked).error?.message).toBe('Unknown error');
+    expect(hops).toBeLessThan(256);
+    expect(classifyValue(error)).toBe('object');
+    expect(hops).toBeLessThan(256);
   });
 
   it('does not crash on revoked proxies', () => {

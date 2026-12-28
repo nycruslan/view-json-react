@@ -14,15 +14,20 @@ const special = (kind: SpecialKind, value: SpecialValue = {}): SpecialValue => {
   return value;
 };
 
-const dataString = (value: object, key: 'name' | 'message'): string | undefined => {
-  // Respect shadowing without executing accessors. A proxy can return a cyclic prototype.
+// Unlike instanceof, bound both cycles and traps returning a fresh proxy on every hop.
+function* prototypeChain(current: object | null) {
   const seen = new Set<object>();
-  let current: object | null = value;
-  while (current && !seen.has(current)) {
-    const descriptor = Reflect.getOwnPropertyDescriptor(current, key);
-    if (descriptor) return typeof descriptor.value === 'string' ? descriptor.value : undefined;
+  while (current && seen.size < 100 && !seen.has(current)) {
+    yield current;
     seen.add(current);
     current = Reflect.getPrototypeOf(current);
+  }
+}
+
+const dataString = (value: object, key: 'name' | 'message'): string | undefined => {
+  for (const current of prototypeChain(value)) {
+    const descriptor = Reflect.getOwnPropertyDescriptor(current, key);
+    if (descriptor) return typeof descriptor.value === 'string' ? descriptor.value : undefined;
   }
   return undefined;
 };
@@ -36,7 +41,7 @@ const safely = (read: () => string, fallback: string): string => {
 };
 
 const toError = (reason: unknown): Error => new Error(safely(() => {
-  if (reason instanceof Error) return dataString(reason, 'message') ?? 'Unknown error';
+  if (classifyValue(reason) === 'error') return dataString(reason as object, 'message') ?? 'Unknown error';
   return typeof reason === 'string' ? reason : 'Unknown error';
 }, 'Unknown error'));
 
@@ -47,12 +52,14 @@ export const classifyValue = (value: unknown): ValueType => {
     const kind = specialKinds.get(value);
     if (kind) return kind;
     if (Array.isArray(value)) return 'array';
-    if (value instanceof Date) return 'date';
-    if (value instanceof RegExp) return 'regexp';
-    if (value instanceof Map) return 'map';
-    if (value instanceof Set) return 'set';
-    if (value instanceof Error) return 'error';
     if (ArrayBuffer.isView(value)) return 'typed-array';
+    for (const prototype of prototypeChain(Reflect.getPrototypeOf(value))) {
+      if (prototype === Date.prototype) return 'date';
+      if (prototype === RegExp.prototype) return 'regexp';
+      if (prototype === Map.prototype) return 'map';
+      if (prototype === Set.prototype) return 'set';
+      if (prototype === Error.prototype) return 'error';
+    }
     return 'object';
   } catch {
     return 'unavailable';
