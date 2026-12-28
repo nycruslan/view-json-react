@@ -132,12 +132,21 @@
     font-family: system-ui, sans-serif;
     font-size: 20px;
     line-height: 1;
+    direction: ltr;
     transform-origin: center;
     transition: transform 120ms ease;
   }
 
+  .vjr-row:dir(rtl) > .vjr-chevron:not(.vjr-chevron--expanded) {
+    transform: scaleX(-1);
+  }
+
   .vjr-chevron--expanded {
     transform: rotate(90deg);
+  }
+
+  .vjr-custom-label {
+    display: contents;
   }
 
   .vjr-key {
@@ -280,6 +289,10 @@
     font-family: system-ui, sans-serif;
     font-size: 16px;
     line-height: 1;
+  }
+
+  .vjr-viewer:has(> .vjr-virtual-spacer) {
+    padding-block: 0;
   }
 
   .vjr-virtual-spacer {

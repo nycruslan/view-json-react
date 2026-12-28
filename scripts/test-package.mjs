@@ -186,7 +186,7 @@ void [JsonViewer, VirtualJsonViewer, toJsonPointer([]), props];
         module: 'NodeNext',
         moduleResolution: 'NodeNext',
         noEmit: true,
-        skipLibCheck: true,
+        skipLibCheck: false,
         strict: true,
         target: 'ES2020',
       },

@@ -3,7 +3,6 @@
 import {
   forwardRef,
   useEffect,
-  useMemo,
   useRef,
   useState,
 } from 'react';
@@ -12,6 +11,7 @@ import type {
   RefAttributes,
 } from 'react';
 import { JsonViewer } from './JsonViewer.js';
+import { boundedInteger } from './core/value.js';
 import type {
   InternalRendererProps,
   RowRendererProps,
@@ -27,12 +27,9 @@ type VirtualOptions = {
   overscan: number;
 };
 
-const finiteInteger = (value: number, fallback: number, minimum: number) =>
-  Number.isFinite(value) ? Math.max(minimum, Math.floor(value)) : fallback;
-
 const VirtualRows = ({
   rows,
-  activePointer,
+  activeIndex,
   setActivePointer,
   treeRef,
   renderRow,
@@ -41,24 +38,18 @@ const VirtualRows = ({
   const { rowHeight, overscan } = options as VirtualOptions;
   const [scrollTop, setScrollTop] = useState(0);
   const [viewportHeight, setViewportHeight] = useState(400);
-  const activeChangedByScroll = useRef(false);
-  const programmaticScrollTop = useRef<number | undefined>(undefined);
-  const activeIndex = Math.max(
-    0,
-    rows.findIndex(row => row.pointer === activePointer),
-  );
+  const lastScrollTop = useRef(0);
+  const scrolledPointer = useRef<string | undefined>(undefined);
+  const activePointer = rows[activeIndex].pointer;
 
   useEffect(() => {
     const element = treeRef.current;
     if (!element) return;
     const updateHeight = () => setViewportHeight(element.clientHeight || 400);
     const handleScroll = () => {
+      if (element.scrollTop === lastScrollTop.current) return;
+      lastScrollTop.current = element.scrollTop;
       setScrollTop(element.scrollTop);
-      if (programmaticScrollTop.current === element.scrollTop) {
-        programmaticScrollTop.current = undefined;
-        return;
-      }
-      programmaticScrollTop.current = undefined;
       const row = rows[
         Math.min(
           rows.length - 1,
@@ -66,11 +57,8 @@ const VirtualRows = ({
         )
       ];
       if (row) {
-        setActivePointer(current => {
-          if (current === row.pointer) return current;
-          activeChangedByScroll.current = true;
-          return row.pointer;
-        });
+        scrolledPointer.current = row.pointer;
+        setActivePointer(row.pointer);
       }
     };
 
@@ -90,33 +78,32 @@ const VirtualRows = ({
   useEffect(() => {
     const element = treeRef.current;
     if (!element) return;
-    if (activeChangedByScroll.current) {
-      activeChangedByScroll.current = false;
-      return;
-    }
+    const fromScroll = scrolledPointer.current === activePointer;
+    scrolledPointer.current = undefined;
+    if (fromScroll) return;
     const top = activeIndex * rowHeight;
+    // If a single row is taller than the viewport, align its start rather than
+    // oscillating between its top and bottom on successive scroll events.
+    const height = Math.max(rowHeight, element.clientHeight);
     const bottom = top + rowHeight;
     let nextScrollTop: number | undefined;
     if (top < element.scrollTop) nextScrollTop = top;
-    else if (bottom > element.scrollTop + element.clientHeight) {
-      nextScrollTop = bottom - element.clientHeight;
-    }
+    else if (bottom > element.scrollTop + height) nextScrollTop = bottom - height;
     if (nextScrollTop !== undefined) {
-      programmaticScrollTop.current = nextScrollTop;
       element.scrollTop = nextScrollTop;
+      lastScrollTop.current = element.scrollTop;
+      setScrollTop(element.scrollTop);
     }
-  }, [activeIndex, rowHeight, treeRef]);
+  }, [activeIndex, activePointer, rowHeight, scrollTop, treeRef, viewportHeight]);
 
-  const range = useMemo(() => {
-    const visibleCount = Math.max(1, Math.ceil(viewportHeight / rowHeight));
-    let start = Math.max(0, Math.floor(scrollTop / rowHeight) - overscan);
-    let end = Math.min(rows.length, start + visibleCount + overscan * 2);
-    if (activeIndex < start || activeIndex >= end) {
-      start = Math.max(0, activeIndex - overscan);
-      end = Math.min(rows.length, start + visibleCount + overscan * 2);
-    }
-    return { start, end };
-  }, [activeIndex, overscan, rowHeight, rows.length, scrollTop, viewportHeight]);
+  // Include both partially visible edge rows, even with zero overscan.
+  const first = Math.floor(scrollTop / rowHeight);
+  const afterLast = Math.ceil((scrollTop + viewportHeight) / rowHeight);
+  const visibleCount = Math.max(1, afterLast - first);
+  // During keyboard jumps, keep the active descendant mounted before scrolling.
+  const windowTop = Math.max(activeIndex - visibleCount + 1, Math.min(first, activeIndex));
+  const start = Math.max(0, windowTop - overscan);
+  const end = start + visibleCount + overscan * 2;
 
   return (
     <div
@@ -127,9 +114,9 @@ const VirtualRows = ({
       <div
         role="none"
         className="vjr-virtual-window"
-        style={{ transform: `translateY(${range.start * rowHeight}px)` }}
+        style={{ transform: `translateY(${start * rowHeight}px)` }}
       >
-        {rows.slice(range.start, range.end).map(renderRow)}
+        {rows.slice(start, end).map(renderRow)}
       </div>
     </div>
   );
@@ -153,8 +140,8 @@ export const VirtualJsonViewer = forwardRef<
   },
   ref,
 ) {
-  const rowHeight = finiteInteger(requestedRowHeight, 28, 28);
-  const overscan = finiteInteger(requestedOverscan, 6, 0);
+  const rowHeight = boundedInteger(requestedRowHeight, 28, 28);
+  const overscan = boundedInteger(requestedOverscan, 6);
   return (
     <InternalJsonViewer
       {...props}

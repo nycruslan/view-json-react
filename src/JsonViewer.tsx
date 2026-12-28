@@ -15,21 +15,16 @@ import type {
   KeyboardEvent,
   RefAttributes,
 } from 'react';
-import {
-  buildVisibleTree,
-  collectDefaultExpandedPaths,
-} from './core/tree.js';
+import { buildVisibleTree, initialExpansion } from './core/tree.js';
 import { searchTree } from './core/search.js';
 import {
   formatJsonPath,
   getParentPointer,
   toJsonPointer,
 } from './core/path.js';
-import { stringifyValue } from './core/value.js';
+import { boundedInteger, stringifyValue } from './core/value.js';
 import { TreeRow } from './components/TreeRow.js';
-import {
-  StandardRowRenderer,
-} from './internal/RowRenderer.js';
+import { StandardRowRenderer } from './internal/RowRenderer.js';
 import type { InternalRendererProps } from './internal/RowRenderer.js';
 import type {
   CopyOptions,
@@ -80,9 +75,9 @@ const pointerToId = (prefix: string, pointer: string): string => {
   return `${prefix}-${encoded}`;
 };
 
-const getRowName = (row: TreeRowData, rootName?: string): string => {
-  if (row.depth === 0) return rootName === '' ? '""' : rootName ?? 'root';
-  return row.key === '' ? '""' : String(row.key);
+const getNodeName = (row: TreeRowData, rootName?: string): string => {
+  const name = row.depth === 0 ? rootName ?? 'root' : String(row.key);
+  return name === '' ? '""' : name;
 };
 
 const JsonViewerImplementation = forwardRef<
@@ -128,14 +123,15 @@ const JsonViewerImplementation = forwardRef<
       [labelOverrides],
     );
     const copyOptions = useMemo(() => normalizeCopyOptions(copy), [copy]);
-    const visibleNodeLimit = Number.isFinite(maxVisibleNodes)
-      ? Math.max(1, Math.floor(maxVisibleNodes))
-      : 10_000;
-    const [uncontrolledExpandedPaths, setUncontrolledExpandedPaths] = useState(
-      () => defaultExpandedPaths
-        ? new Set(defaultExpandedPaths)
-        : collectDefaultExpandedPaths(data, defaultExpandDepth, visibleNodeLimit),
-    );
+    const visibleNodeLimit = boundedInteger(maxVisibleNodes, 10_000, 1);
+    const [uncontrolledExpandedPaths, setUncontrolledExpandedPaths] = useState(() => {
+      if (defaultExpandedPaths || expandedPaths) return new Set(defaultExpandedPaths ?? expandedPaths);
+      return initialExpansion(data, defaultExpandDepth, {
+        maxDepth: defaultExpandDepth <= 1 ? 0 : maxDepth,
+        maxVisibleNodes: visibleNodeLimit,
+        sortKeys,
+      });
+    });
     const currentExpandedPaths = expandedPaths ?? uncontrolledExpandedPaths;
     const normalizedSearchQuery = searchQuery.trim();
     const searchResult = useMemo(
@@ -147,26 +143,15 @@ const JsonViewerImplementation = forwardRef<
       }),
       [data, maxDepth, maxSearchNodes, maxSearchResults, normalizedSearchQuery, sortKeys],
     );
-    const normalTree = useMemo(
-      () => normalizedSearchQuery
-        ? { rows: [], truncated: false }
-        : buildVisibleTree(data, {
-            isExpanded: path => currentExpandedPaths.has(toJsonPointer(path)),
-            maxDepth,
-            maxVisibleNodes: visibleNodeLimit,
-            sortKeys,
-          }),
-      [
-        currentExpandedPaths,
-        data,
-        maxDepth,
-        normalizedSearchQuery,
-        sortKeys,
-        visibleNodeLimit,
-      ],
-    );
     const tree = useMemo(() => {
-      if (!normalizedSearchQuery) return normalTree;
+      if (!normalizedSearchQuery) {
+        return buildVisibleTree(data, {
+          isExpanded: path => currentExpandedPaths.has(toJsonPointer(path)),
+          maxDepth,
+          maxVisibleNodes: visibleNodeLimit,
+          sortKeys,
+        });
+      }
       const matchingRows = searchResult.rows.filter(row =>
         searchResult.visible.has(row.pointer),
       );
@@ -180,7 +165,7 @@ const JsonViewerImplementation = forwardRef<
           : row),
         truncated: searchResult.truncated || matchingRows.length > visibleNodeLimit,
       };
-    }, [normalTree, normalizedSearchQuery, searchResult, visibleNodeLimit]);
+    }, [currentExpandedPaths, data, maxDepth, normalizedSearchQuery, searchResult, sortKeys, visibleNodeLimit]);
     const [activePointer, setActivePointer] = useState('');
     const [copyState, setCopyState] = useState<{
       pointer: string;
@@ -197,16 +182,16 @@ const JsonViewerImplementation = forwardRef<
     const typeaheadTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
     const idPrefix = `vjr-${useId().replaceAll(':', '')}`;
 
-    const rowByPointer = useMemo(
-      () => new Map(tree.rows.map(row => [row.pointer, row])),
-      [tree.rows],
-    );
-    const resolvedActivePointer = rowByPointer.has(activePointer)
-      ? activePointer
-      : '';
+    const indexByPointer = useMemo(() => {
+      const indices = new Map<string, number>();
+      tree.rows.forEach((row, index) => indices.set(row.pointer, index));
+      return indices;
+    }, [tree.rows]);
+    const activeIndex = indexByPointer.get(activePointer) ?? 0;
+    const resolvedActivePointer = tree.rows[activeIndex].pointer;
     useEffect(() => {
-      if (!rowByPointer.has(activePointer)) setActivePointer('');
-    }, [activePointer, rowByPointer]);
+      if (activePointer !== resolvedActivePointer) setActivePointer(resolvedActivePointer);
+    }, [activePointer, resolvedActivePointer]);
 
     useEffect(() => {
       onSearchMatchCount?.(searchResult.matches.size);
@@ -238,7 +223,7 @@ const JsonViewerImplementation = forwardRef<
       row: TreeRowData,
       shouldExpand: boolean,
     ) => {
-      if (!row.expandable) return;
+      if (!row.expandable && (shouldExpand || !row.depthLimited)) return;
       const nextPaths = new Set(currentExpandedPaths);
       if (shouldExpand) nextPaths.add(row.pointer);
       else nextPaths.delete(row.pointer);
@@ -254,25 +239,11 @@ const JsonViewerImplementation = forwardRef<
       shouldExpand: boolean,
     ) => {
       const pointer = typeof path === 'string' ? path : toJsonPointer(path);
-      const row = rowByPointer.get(pointer);
-      const isCollection = row?.type === 'array' || row?.type === 'object';
-      if (
-        !row
-        || !isCollection
-        || row.error
-        || row.size === 0
-        || (shouldExpand && row.depthLimited)
-        || currentExpandedPaths.has(pointer) === shouldExpand
-      ) return;
-      const nextPaths = new Set(currentExpandedPaths);
-      if (shouldExpand) nextPaths.add(pointer);
-      else nextPaths.delete(pointer);
-      commitExpansion(nextPaths, {
-        path: row.path,
-        value: row.value,
-        expanded: shouldExpand,
-      });
-    }, [commitExpansion, currentExpandedPaths, rowByPointer]);
+      const index = indexByPointer.get(pointer);
+      if (index !== undefined && currentExpandedPaths.has(pointer) !== shouldExpand) {
+        setRowExpanded(tree.rows[index], shouldExpand);
+      }
+    }, [currentExpandedPaths, indexByPointer, setRowExpanded, tree.rows]);
 
     const copyRow = useCallback(async (
       row: TreeRowData,
@@ -283,13 +254,14 @@ const JsonViewerImplementation = forwardRef<
       setCopyState({ pointer: row.pointer, kind, status: 'pending' });
       setStatusMessage('');
       let text = '';
-      let error: unknown;
+      let result: Pick<CopyResult, 'success' | 'error'>;
 
       try {
         if (kind === 'path') {
           text = formatJsonPath(row.path);
         } else if (copyOptions.stringify) {
           text = await copyOptions.stringify(row.value, row.path);
+          if (copyOperation.current !== operation) throw new Error('Copy superseded');
         } else {
           text = stringifyValue(row.value, {
             space: copyOptions.indent,
@@ -306,35 +278,37 @@ const JsonViewerImplementation = forwardRef<
           throw new Error('The Clipboard API is not available');
         }
         await navigator.clipboard.writeText(text);
-        if (copyOperation.current === operation) {
-          setCopyState({ pointer: row.pointer, kind, status: 'success' });
-          setStatusMessage(labels.copied);
-        }
-      } catch (caughtError) {
-        error = caughtError;
-        if (copyOperation.current === operation) {
-          setCopyState({ pointer: row.pointer, kind, status: 'error' });
-          setStatusMessage(labels.copyFailed);
-        }
+        result = { success: true };
+      } catch (error) {
+        result = { success: false, error };
       }
-
-      const result: CopyResult = {
-        path: row.path,
-        value: row.value,
-        text,
-        kind,
-        success: error === undefined,
-        ...(error === undefined ? {} : { error }),
-      };
-      onCopy?.(result);
+      if (copyOperation.current === operation) {
+        setCopyState({ pointer: row.pointer, kind, status: result.success ? 'success' : 'error' });
+        setStatusMessage(result.success ? labels.copied : labels.copyFailed);
+      }
+      onCopy?.({ path: row.path, value: row.value, text, kind, ...result });
     }, [copyOptions, labels, onCopy, redact]);
 
+    const revealActiveRow = useCallback(() => {
+      const tree = treeRef.current;
+      if (RowRenderer === StandardRowRenderer && tree && tree === tree.ownerDocument.activeElement) {
+        tree.children[activeIndex]?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+      }
+    }, [RowRenderer, activeIndex]);
+    useEffect(revealActiveRow, [revealActiveRow]);
+
+    const navigateTo = useCallback((pointer: string) => {
+      // An explicit Home/End after manual scrolling may not change React state.
+      if (pointer === resolvedActivePointer) revealActiveRow();
+      else setActivePointer(pointer);
+    }, [resolvedActivePointer, revealActiveRow]);
+
     const focusPointer = useCallback((pointer: string): boolean => {
-      if (!rowByPointer.has(pointer)) return false;
-      setActivePointer(pointer);
+      if (!indexByPointer.has(pointer)) return false;
       treeRef.current?.focus();
+      navigateTo(pointer);
       return true;
-    }, [rowByPointer]);
+    }, [indexByPointer, navigateTo]);
 
     const moveMatch = useCallback((direction: 1 | -1): boolean => {
       const matches = tree.rows.filter(row => searchResult.matches.has(row.pointer));
@@ -400,16 +374,13 @@ const JsonViewerImplementation = forwardRef<
       onKeyDown?.(event);
       if (event.defaultPrevented || event.target !== event.currentTarget) return;
 
-      const currentIndex = Math.max(
-        0,
-        tree.rows.findIndex(row => row.pointer === resolvedActivePointer),
-      );
+      const currentIndex = activeIndex;
       const currentRow = tree.rows[currentIndex];
       if (!currentRow) return;
 
       const moveTo = (index: number) => {
         const row = tree.rows[Math.max(0, Math.min(index, tree.rows.length - 1))];
-        if (row) setActivePointer(row.pointer);
+        if (row) navigateTo(row.pointer);
       };
 
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'c') {
@@ -502,7 +473,7 @@ const JsonViewerImplementation = forwardRef<
           for (let offset = 1; offset <= tree.rows.length; offset += 1) {
             const index = (currentIndex + offset) % tree.rows.length;
             const candidate = tree.rows[index];
-            if (getRowName(candidate, rootName).toLowerCase().startsWith(query)) {
+            if (getNodeName(candidate, rootName).toLowerCase().startsWith(query)) {
               moveTo(index);
               break;
             }
@@ -520,6 +491,7 @@ const JsonViewerImplementation = forwardRef<
         key={row.pointer}
         row={row}
         id={pointerToId(idPrefix, row.pointer)}
+        name={getNodeName(row, rootName)}
         active={row.pointer === resolvedActivePointer}
         rootName={rootName}
         showObjectSize={showObjectSize}
@@ -557,7 +529,7 @@ const JsonViewerImplementation = forwardRef<
         >
           <RowRenderer
             rows={tree.rows}
-            activePointer={resolvedActivePointer}
+            activeIndex={activeIndex}
             setActivePointer={setActivePointer}
             treeRef={treeRef}
             renderRow={renderRow}

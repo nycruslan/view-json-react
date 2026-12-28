@@ -1,3 +1,4 @@
+import { runInNewContext } from 'node:vm';
 import { describe, expect, it } from 'vitest';
 import {
   buildVisibleTree,
@@ -5,6 +6,7 @@ import {
   collectDefaultExpandedPaths,
   formatJsonPath,
   formatValue,
+  inspectCollection,
   searchTree,
   stringifyValue,
   toJsonPointer,
@@ -28,6 +30,73 @@ describe('value inspection', () => {
     );
     expect(formatValue(new Uint32Array(2))).toBe('Uint32Array(2)');
     expect(formatValue(new DataView(new ArrayBuffer(8)))).toBe('DataView(8)');
+    expect(formatValue(runInNewContext('new DataView(new ArrayBuffer(8))'))).toBe('DataView(8)');
+  });
+
+  it('ignores shadowed built-in properties and methods during display, search and copy', () => {
+    let calls = 0;
+    const cases = [
+      [new Date(0), 'toISOString', '1970-01-01T00:00:00.000Z'],
+      [/abc/gi, 'global', '/abc/gi'],
+      [new Map(), 'size', 'Map(0)'],
+      [new Set([1]), 'size', 'Set(1)'],
+      [new TypeError('private'), 'message', 'TypeError: '],
+      [new Uint8Array(2), 'length', 'Uint8Array(2)'],
+      [() => {}, 'name', '[Function]'],
+    ] as const;
+    for (const [input, key, expected] of cases) {
+      Object.defineProperty(input, key, { get() { calls++; throw new Error('private'); } });
+      expect(formatValue(input)).toBe(expected);
+      expect(searchTree(input, 'private').matches.size).toBe(0);
+      expect(JSON.parse(stringifyValue(input))).toBe(expected);
+    }
+    expect(calls).toBe(0);
+  });
+
+  it('handles sparse arrays and isolates throwing descriptors without reading values directly', () => {
+    const input = new Proxy([, 1, 2], {
+      get: () => { throw new Error('unexpected read'); },
+      getOwnPropertyDescriptor(target, key) {
+        if (key === '1') throw new Error('blocked');
+        return Reflect.getOwnPropertyDescriptor(target, key);
+      },
+    });
+    expect(inspectCollection(input, 2)).toMatchObject({ size: 3, hasMore: true });
+    expect(JSON.parse(stringifyValue(input))).toEqual(['<empty>', '[Unavailable: blocked]', 2]);
+    expect(formatValue(input)).toBe('Array(3)');
+    expect(inspectCollection(null).entries).toEqual([]);
+    expect(inspectCollection(new Proxy({}, { ownKeys() { throw 'denied'; } })).error?.message)
+      .toBe('denied');
+  });
+
+  it('never coerces a forged array length returned by a proxy', () => {
+    let coerced = false;
+    const length = { get [Symbol.toPrimitive]() { coerced = true; return () => 1; } };
+    const input = new Proxy([], {
+      getOwnPropertyDescriptor: () => ({ value: length, writable: true, configurable: false }),
+    });
+    expect(formatValue(input)).toBe('Array(?)');
+    expect(buildVisibleTree(input).rows[0].error).toBeDefined();
+    expect(coerced).toBe(false);
+  });
+
+  it('enforces the array length boundary without enumerating a huge input', () => {
+    const invalid = new Proxy([], {
+      getOwnPropertyDescriptor: () => ({ value: 2 ** 32, writable: true, configurable: false }),
+    });
+    expect(formatValue(invalid)).toBe('Array(?)');
+    expect(inspectCollection(invalid, 0).error).toBeDefined();
+    expect(inspectCollection(new Array(2 ** 32 - 1), 0).size).toBe(2 ** 32 - 1);
+  });
+
+  it('preserves inherited error names without invoking accessors', () => {
+    class ServerError extends TypeError {}
+    const error = new ServerError('failure');
+    expect(formatValue(error)).toBe('TypeError: failure');
+    let reads = 0;
+    Object.defineProperty(ServerError.prototype, 'name', { get() { reads++; return 'private'; } });
+    expect(formatValue(error)).toBe('Error: failure');
+    expect(reads).toBe(0);
   });
 
   it('does not crash on revoked proxies', () => {
@@ -161,6 +230,29 @@ describe('tree building', () => {
     expect(limited.rows.map(row => row.key)).toEqual([undefined, 'alpha', 'middle']);
   });
 
+  it('compares Unicode code points and honors custom order before truncation', () => {
+    const data = { '😀': true, '\ue000': true, a: true, ab: false };
+    const options = { isExpanded: () => true, maxVisibleNodes: 4 };
+    expect(buildVisibleTree(data, { ...options, sortKeys: true }).rows.map(row => row.key))
+      .toEqual([undefined, 'a', 'ab', '\ue000']);
+    const sorted = buildVisibleTree({ a: 1, b: 2 }, { ...options, sortKeys: (a, b) => b.localeCompare(a) });
+    expect(sorted.rows[1].key).toBe('b');
+  });
+
+  it('does not read array siblings beyond a depth-first search budget', () => {
+    const reads: PropertyKey[] = [];
+    const input = new Proxy([{ deep: [1, 2, 3] }, 4, 5], {
+      getOwnPropertyDescriptor(target, key) {
+        reads.push(key);
+        return Reflect.getOwnPropertyDescriptor(target, key);
+      },
+    });
+    const search = searchTree(input, '1', { maxVisitedNodes: 4 });
+    expect(search.rows.map(row => row.pointer)).toEqual(['', '/0', '/0/deep', '/0/deep/0']);
+    expect(search.truncated).toBe(true);
+    expect(reads).not.toContain('1');
+  });
+
   it('treats empty collections as leaves', () => {
     const result = buildVisibleTree({ emptyObject: {}, emptyArray: [] }, {
       isExpanded: () => true,
@@ -243,6 +335,20 @@ describe('safe serialization', () => {
       .toContain('[Maximum depth reached]');
     expect(JSON.parse(stringifyValue({ value: 1 }, { maxBreadth: Number.NaN })))
       .toEqual({ value: 1 });
+  });
+
+  it('charges replacements to the node budget and stops inspecting wide collections', () => {
+    const seen: unknown[] = [];
+    const input = new Proxy(Array(100_000), {
+      getOwnPropertyDescriptor(target, key) {
+        seen.push(key);
+        return Reflect.getOwnPropertyDescriptor(target, key);
+      },
+    });
+    const text = stringifyValue(input, { maxNodes: 2, redact: path => path.length ? 'masked' : false });
+    expect(JSON.parse(text)).toEqual(['masked', '[Maximum node count reached]']);
+    expect(seen).not.toContain('2');
+    expect(JSON.parse(stringifyValue([1, 2], { maxBreadth: 1 }))).toEqual([1, '[1 more items]']);
   });
 
   it('enforces a total serialization node budget', () => {

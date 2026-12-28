@@ -9,7 +9,7 @@ import type { TreeRow } from '../types/index.js';
 
 export interface RowRendererProps {
   rows: TreeRow[];
-  activePointer: string;
+  activeIndex: number;
   setActivePointer: Dispatch<SetStateAction<string>>;
   treeRef: RefObject<HTMLDivElement | null>;
   renderRow: (row: TreeRow) => ReactNode;

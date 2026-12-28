@@ -6,6 +6,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ## [Unreleased]
 
+### Fixed
+- Avoid shadowed getters on built-in values, count redacted values toward serialization limits, and read array entries only as traversal reaches them.
+- Honor Unicode code-point sorting and initial expansion bounds, and keep visible key/value text together in accessible names.
+- Keep keyboard focus visible in standard and windowed trees, including partial rows and changes to row height.
+- Report clipboard rejections without a reason and prevent stale asynchronous formatting from overwriting a newer copy.
+
+### Changed
+- Refresh development dependencies and CI actions, remove obsolete advisory exclusions, and validate packed declarations and React 18 consumers more strictly.
+- Benchmark the full requested input instead of clipping large runs at the default row limit.
+
 ## [3.0.0] - 2026-09-22
 
 ### Added
