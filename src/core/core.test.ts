@@ -99,6 +99,24 @@ describe('value inspection', () => {
     expect(reads).toBe(0);
   });
 
+  it('preserves inherited error messages across display, copying and reflection failures', () => {
+    class ServiceError extends TypeError {}
+    ServiceError.prototype.message = 'service unavailable';
+    const error = new ServiceError();
+    const blocked = new Proxy({}, { ownKeys() { throw error; } });
+    expect(formatValue(error)).toBe('TypeError: service unavailable');
+    expect(JSON.parse(stringifyValue(error))).toBe('TypeError: service unavailable');
+    expect(inspectCollection(blocked).error?.message).toBe('service unavailable');
+    expect(JSON.parse(stringifyValue(blocked))).toBe('[Unavailable: service unavailable]');
+
+    let reads = 0;
+    Object.defineProperty(error, 'message', { get() { reads++; return 'private'; } });
+    expect(formatValue(error)).toBe('TypeError: ');
+    expect(JSON.parse(stringifyValue(error))).toBe('TypeError: ');
+    expect(inspectCollection(blocked).error?.message).toBe('Unknown error');
+    expect(reads).toBe(0);
+  });
+
   it('does not crash on revoked proxies', () => {
     const { proxy, revoke } = Proxy.revocable({}, {});
     revoke();

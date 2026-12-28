@@ -14,22 +14,17 @@ const special = (kind: SpecialKind, value: SpecialValue = {}): SpecialValue => {
   return value;
 };
 
-const ownString = (value: object, key: string): string | undefined => {
-  const field = Reflect.getOwnPropertyDescriptor(value, key)?.value;
-  return typeof field === 'string' ? field : undefined;
-};
-
-const errorName = (error: Error): string => {
+const dataString = (value: object, key: 'name' | 'message'): string | undefined => {
   // Respect shadowing without executing accessors. A proxy can return a cyclic prototype.
   const seen = new Set<object>();
-  let current: object | null = error;
+  let current: object | null = value;
   while (current && !seen.has(current)) {
-    const descriptor = Reflect.getOwnPropertyDescriptor(current, 'name');
-    if (descriptor) return typeof descriptor.value === 'string' ? descriptor.value : 'Error';
+    const descriptor = Reflect.getOwnPropertyDescriptor(current, key);
+    if (descriptor) return typeof descriptor.value === 'string' ? descriptor.value : undefined;
     seen.add(current);
     current = Reflect.getPrototypeOf(current);
   }
-  return 'Error';
+  return undefined;
 };
 
 const safely = (read: () => string, fallback: string): string => {
@@ -41,7 +36,7 @@ const safely = (read: () => string, fallback: string): string => {
 };
 
 const toError = (reason: unknown): Error => new Error(safely(() => {
-  if (reason instanceof Error) return ownString(reason, 'message') ?? 'Unknown error';
+  if (reason instanceof Error) return dataString(reason, 'message') ?? 'Unknown error';
   return typeof reason === 'string' ? reason : 'Unknown error';
 }, 'Unknown error'));
 
@@ -164,7 +159,7 @@ export const formatValue = (
     case 'bigint': return `${String(value)}n`;
     case 'function':
       return safely(() => {
-        const name = ownString(value as object, 'name');
+        const name = dataString(value as object, 'name');
         return name ? `[Function ${name}]` : '[Function]';
       }, '[Function]');
     case 'date': return safely(() => Date.prototype.toISOString.call(value), 'Invalid Date');
@@ -174,7 +169,7 @@ export const formatValue = (
     case 'error':
       return safely(() => {
         const error = value as Error;
-        return `${errorName(error) || 'Error'}: ${ownString(error, 'message') ?? ''}`;
+        return `${dataString(error, 'name') || 'Error'}: ${dataString(error, 'message') ?? ''}`;
       }, 'Error');
     case 'typed-array':
       return safely(() => {
