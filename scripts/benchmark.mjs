@@ -17,13 +17,14 @@ for (const size of sizes) {
     const heapBefore = process.memoryUsage().heapUsed;
     const start = performance.now();
     const html = renderToStaticMarkup(
-      React.createElement(Component, { data, copy: false }),
+      React.createElement(Component, { data, copy: false, maxVisibleNodes: size + 1 }),
     );
     const duration = performance.now() - start;
     const heapDelta = process.memoryUsage().heapUsed - heapBefore;
     console.log(JSON.stringify({
       name,
-      nodes: size,
+      inputItems: size,
+      renderedRows: html.match(/role="treeitem"/g)?.length ?? 0,
       durationMs: Number(duration.toFixed(1)),
       htmlBytes: Buffer.byteLength(html),
       heapDeltaMb: Number((heapDelta / 1024 / 1024).toFixed(1)),

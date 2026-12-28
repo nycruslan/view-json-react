@@ -60,7 +60,7 @@ Do not import the virtual entry merely because the input object is large. Collap
 - `rootName` changes display only and never becomes part of a path.
 - Expansion strings are RFC 6901 JSON Pointers. Typed callback paths use numeric array indexes.
 - Search is controlled through `searchQuery`; the package intentionally provides no search input.
-- `redact` changes copied serialization, not visible content.
+- `redact` changes built-in copied serialization, not visible content or the original `onCopy` value. A custom `copy.stringify` must handle its own redaction.
 - Clipboard results are asynchronous; use the `success` and `error` fields from `onCopy`.
 - `renderValue` customizes leaves. Return `undefined` for built-in rendering; returning `null` intentionally renders nothing.
 - Importing the stylesheet is required for built-in presentation. The standard viewer does not inject runtime styles.

@@ -39,14 +39,51 @@ describe('JsonViewer', () => {
 
   it('renders empty and depth-limited collections as non-expandable', () => {
     const { rerender } = render(<JsonViewer data={{}} />);
-    const emptyRoot = screen.getByRole('treeitem', { name: /root, object with 0 items/i });
+    const emptyRoot = screen.getByRole('treeitem', { name: /root: 0 items, object/i });
     expect(emptyRoot).not.toHaveAttribute('aria-expanded');
     expect(emptyRoot).toHaveTextContent('{}');
 
     rerender(<JsonViewer data={{ child: 1 }} maxDepth={0} />);
-    const limitedRoot = screen.getByRole('treeitem', { name: /root, object with 1 item/i });
+    const limitedRoot = screen.getByRole('treeitem', { name: /root: maximum depth reached, 1 item, object/i });
     expect(limitedRoot).not.toHaveAttribute('aria-expanded');
     expect(screen.getByText('Maximum depth reached')).toBeInTheDocument();
+  });
+
+  it('respects ordering and depth bounds even during initial expansion', () => {
+    const ownKeys = vi.fn(() => []);
+    const hidden = new Proxy({}, { ownKeys });
+    const data = { z: hidden, y: hidden, a: { first: 1 } };
+    const { rerender } = render(
+      <JsonViewer data={data} defaultExpandDepth={2} sortKeys maxVisibleNodes={3} />,
+    );
+    expect(screen.getByRole('treeitem', { name: /first: 1, number/ })).toBeInTheDocument();
+    rerender(<JsonViewer key="limited" data={data} defaultExpandDepth={10} maxDepth={0} />);
+    expect(ownKeys).not.toHaveBeenCalled();
+  });
+
+  it('scrolls the active descendant into view only while navigating the focused tree', () => {
+    render(<JsonViewer data={[1, 2, 3]} renderValue={({ formatted }) => <span data-active="custom">{formatted}</span>} />);
+    const tree = screen.getByRole('tree');
+    const last = screen.getByRole('treeitem', { name: /2.*3.*number/ });
+    last.scrollIntoView = vi.fn();
+    tree.focus();
+    fireEvent.keyDown(tree, { key: 'End' });
+    expect(last.scrollIntoView).toHaveBeenCalled();
+    expect(tree).toHaveFocus();
+  });
+
+  it('reveals an already-active target on Home only when the tree has focus', () => {
+    render(<JsonViewer data={[1, 2, 3]} />);
+    const tree = screen.getByRole('tree');
+    const root = screen.getAllByRole('treeitem')[0];
+    root.scrollIntoView = vi.fn(() => { tree.scrollTop = 0; });
+    tree.scrollTop = 80;
+    fireEvent.keyDown(tree, { key: 'Home' });
+    expect(tree.scrollTop).toBe(80);
+    tree.focus();
+    fireEvent.keyDown(tree, { key: 'Home' });
+    expect(tree.scrollTop).toBe(0);
+    expect(tree).toHaveAttribute('aria-activedescendant', root.id);
   });
 
   it('honors a null custom value without rendering the fallback', () => {
@@ -56,18 +93,37 @@ describe('JsonViewer', () => {
     expect(container.querySelector('.vjr-value')).toBeEmptyDOMElement();
   });
 
+  it('uses the complete custom label rather than a hidden collapsed string', () => {
+    const { rerender } = render(
+      <JsonViewer data="abcdefghij" collapseStringsAfterLength={4} renderValue={({ formatted }) => formatted} />,
+    );
+    expect(screen.getByRole('treeitem')).toHaveAccessibleName(/"abcdefghij"/);
+    expect(screen.queryByRole('button', { name: /expand string/i })).not.toBeInTheDocument();
+    rerender(<JsonViewer data={{ state: 1 }} defaultExpandedPaths={['']} renderValue={() => 'Ready'} key="state" />);
+    expect(screen.getByRole('treeitem', { name: /state.*Ready.*number/ })).toHaveTextContent('Ready');
+  });
+
+  it('names rich content and escaped keys by their rendered text', () => {
+    const Ready = () => <strong>Ready</strong>;
+    render(<JsonViewer data={{ state: 1, 'a\nb': 1, 'q"r': 2 }}
+      renderValue={({ path }) => path[0] === 'state' ? <Ready /> : undefined} />);
+    expect(screen.getByRole('treeitem', { name: /state.*Ready.*number/ })).toHaveTextContent('Ready');
+    expect(screen.getByRole('treeitem', { name: /a\\nb: 1/ })).toHaveTextContent('a\\nb');
+    expect(screen.getByRole('treeitem', { name: /q\\"r: 2/ })).toHaveTextContent('q\\"r');
+  });
+
   it('implements tree keyboard navigation and expansion', () => {
     render(<JsonViewer data={{ nested: { value: 1 }, other: 2 }} />);
     const tree = screen.getByRole('tree');
 
     tree.focus();
     fireEvent.keyDown(tree, { key: 'ArrowDown' });
-    const nested = screen.getByRole('treeitem', { name: /nested, object/i });
+    const nested = screen.getByRole('treeitem', { name: /nested: 1 item, object/i });
     expect(tree).toHaveAttribute('aria-activedescendant', nested.id);
 
     fireEvent.keyDown(tree, { key: 'ArrowRight' });
     expect(nested).toHaveAttribute('aria-expanded', 'true');
-    expect(screen.getByRole('treeitem', { name: /value, number, 1/i })).toBeInTheDocument();
+    expect(screen.getByRole('treeitem', { name: /value: 1, number/i })).toBeInTheDocument();
 
     fireEvent.keyDown(tree, { key: 'ArrowLeft' });
     expect(nested).toHaveAttribute('aria-expanded', 'false');
@@ -75,13 +131,13 @@ describe('JsonViewer', () => {
     fireEvent.keyDown(tree, { key: 'End' });
     expect(tree).toHaveAttribute(
       'aria-activedescendant',
-      screen.getByRole('treeitem', { name: /other, number/i }).id,
+      screen.getByRole('treeitem', { name: /other: 2, number/i }).id,
     );
     fireEvent.keyDown(tree, { key: 'Home' });
     fireEvent.keyDown(tree, { key: 'o' });
     expect(tree).toHaveAttribute(
       'aria-activedescendant',
-      screen.getByRole('treeitem', { name: /other, number/i }).id,
+      screen.getByRole('treeitem', { name: /other: 2, number/i }).id,
     );
 
     fireEvent.keyDown(tree, { key: 'Home' });
@@ -120,6 +176,30 @@ describe('JsonViewer', () => {
       error: expect.any(DOMException),
     }));
     expect(screen.getByRole('status')).toHaveTextContent('Could not copy');
+  });
+
+  it('reports a rejected write as failure even without a rejection reason', async () => {
+    installClipboard(vi.fn().mockRejectedValue(undefined));
+    const onCopy = vi.fn();
+    render(<JsonViewer data={1} onCopy={onCopy} />);
+    fireEvent.keyDown(screen.getByRole('tree'), { key: 'c', ctrlKey: true });
+    await waitFor(() => expect(onCopy).toHaveBeenCalledWith(expect.objectContaining({ success: false })));
+    expect(screen.getByRole('status')).toHaveTextContent('Could not copy');
+  });
+
+  it('prevents a slow formatter from overwriting a more recent copy', async () => {
+    let finish!: (value: string) => void;
+    const slow = new Promise<string>(resolve => { finish = resolve; });
+    const write = installClipboard();
+    const onCopy = vi.fn();
+    render(<JsonViewer data={[1, 2]} onCopy={onCopy} copy={{ stringify: v => v === 1 ? slow : 'last' }} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Copy value of 0' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Copy value of 1' }));
+    await waitFor(() => expect(write).toHaveBeenCalledWith('last'));
+    await act(async () => finish('first'));
+    expect(write).toHaveBeenCalledTimes(1);
+    expect(onCopy).toHaveBeenLastCalledWith(expect.objectContaining({ path: [0], success: false }));
+    expect(screen.getByRole('status')).toHaveTextContent('Copied to clipboard');
   });
 
   it('keeps the latest copy status when writes resolve out of order', async () => {
@@ -177,7 +257,7 @@ describe('JsonViewer', () => {
       />,
     );
 
-    fireEvent.click(screen.getByRole('treeitem', { name: /root, object/i }));
+    fireEvent.click(screen.getByRole('treeitem', { name: /root: 1 item, object/i }));
     expect(onExpandedPathsChange).toHaveBeenCalledWith(
       new Set(['']),
       expect.objectContaining({ path: [], expanded: true }),
@@ -226,7 +306,11 @@ describe('JsonViewer', () => {
     );
     const toggle = screen.getByRole('button', { name: /expand string value of message/i });
     expect(toggle).toHaveTextContent('"abcd"…');
+    expect(toggle).toHaveAccessibleName(/expand.*message.*"abcd"…/i);
+    expect(toggle).toHaveAttribute('aria-expanded', 'false');
     fireEvent.click(toggle);
+    expect(toggle).toHaveAccessibleName(/collapse.*message.*"abcdefghij"/i);
+    expect(toggle).toHaveAttribute('aria-expanded', 'true');
     expect(screen.getByRole('button', { name: /collapse string value of message/i }))
       .toHaveTextContent('"abcdefghij"');
 
@@ -250,11 +334,11 @@ describe('JsonViewer', () => {
     expect(tree.scrollTop).toBe(2_815);
     expect(tree).toHaveAttribute(
       'aria-activedescendant',
-      screen.getByRole('treeitem', { name: /99, number, 99/i }).id,
+      screen.getByRole('treeitem', { name: /^99: 99, number/i }).id,
     );
 
     fireEvent.keyDown(tree, { key: 'End' });
-    const finalRow = screen.getByRole('treeitem', { name: /999, number, 999/i });
+    const finalRow = screen.getByRole('treeitem', { name: /^999: 999, number/i });
     expect(tree).toHaveAttribute('aria-activedescendant', finalRow.id);
     fireEvent.scroll(tree);
     expect(tree).toHaveAttribute('aria-activedescendant', finalRow.id);
@@ -265,12 +349,36 @@ describe('JsonViewer', () => {
     expect(result.violations).toEqual([]);
   });
 
+  it('includes partially visible virtual rows without resetting keyboard focus on horizontal scroll', () => {
+    render(<VirtualJsonViewer data={Array.from({ length: 100 }, (_, i) => i)} overscan={0} />);
+    const tree = screen.getByRole('tree');
+    Object.defineProperty(tree, 'clientHeight', { value: 400 });
+    fireEvent.scroll(tree, { target: { scrollTop: 25 } });
+    expect(screen.getByRole('treeitem', { name: /^14: 14, number/ })).toBeInTheDocument();
+    fireEvent.keyDown(tree, { key: 'ArrowDown' });
+    fireEvent.scroll(tree, { target: { scrollLeft: 200 } });
+    expect(tree).toHaveAttribute('aria-activedescendant', screen.getByRole('treeitem', { name: /^0: 0, number/ }).id);
+  });
+
+  it('keeps the active row visible after a sub-row scroll and row height change', () => {
+    const data = Array.from({ length: 100 }, (_, i) => i);
+    const { rerender } = render(<VirtualJsonViewer data={data} overscan={0} />);
+    const tree = screen.getByRole('tree');
+    Object.defineProperty(tree, 'clientHeight', { value: 400 });
+    fireEvent.scroll(tree, { target: { scrollTop: 280 } });
+    fireEvent.scroll(tree, { target: { scrollTop: 281 } });
+    rerender(<VirtualJsonViewer data={data} overscan={0} rowHeight={100} />);
+    expect(tree.scrollTop).toBeGreaterThanOrEqual(700);
+    expect(tree.scrollTop).toBeLessThanOrEqual(1000);
+    expect(tree).toHaveAttribute('aria-activedescendant', screen.getByRole('treeitem', { name: /^9: 9, number/ }).id);
+  });
+
   it('exposes focused expansion controls through its ref', () => {
     const ref = createRef<JsonViewerHandle>();
     render(<JsonViewer ref={ref} data={{ nested: { value: 1 } }} />);
 
     act(() => ref.current?.expand('/nested'));
-    expect(screen.getByRole('treeitem', { name: /value, number/i })).toBeInTheDocument();
+    expect(screen.getByRole('treeitem', { name: /value: 1, number/i })).toBeInTheDocument();
     act(() => expect(ref.current?.focusPath('/nested')).toBe(true));
     expect(screen.getByRole('tree')).toHaveFocus();
 

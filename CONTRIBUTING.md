@@ -64,9 +64,9 @@ Please include:
 - `src/JsonViewer.tsx` owns accessible tree behavior and public state.
 - `src/VirtualJsonViewer.tsx` adds windowing without increasing the standard entry.
 - `src/styles.css` is the only shipped stylesheet; runtime injection is not allowed.
-- Public exports are limited to the root, `virtual`, `headless`, and `styles.css` subpaths.
+- Public exports are limited to the root, `virtual`, `headless`, `styles.css`, and `package.json`.
 
-Keep traversal bounded, do not invoke property getters, preserve numeric array path segments, and avoid adding runtime dependencies without strong justification.
+Keep traversal bounded, do not invoke property getters, preserve numeric array path segments, and preserve zero runtime dependencies.
 
 ## Agent-facing documentation
 

@@ -1,176 +1,36 @@
-import { displayPointer } from './path.js';
-import type { JsonPath, KeyComparator, ValueType } from './types.js';
-
-const SPECIAL_VALUE = Symbol('view-json-react.special-value');
+import { displayPointer, toJsonPointer } from './path.js';
+import type { JsonPath, JsonPathSegment, KeyComparator, StringifyOptions, ValueType } from './types.js';
 
 type SpecialKind = 'accessor' | 'hole' | 'unavailable';
-
 interface SpecialValue {
-  readonly [SPECIAL_VALUE]: SpecialKind;
-  readonly label?: string;
-  readonly error?: Error;
-}
-
-interface CollectionEntry {
-  key: string | number;
-  value: unknown;
-}
-
-export interface CollectionInspection {
-  entries: CollectionEntry[];
-  size: number;
-  hasMore: boolean;
+  label?: string;
   error?: Error;
 }
 
-const toError = (error: unknown): Error => {
-  try {
-    return new Error(error instanceof Error ? error.message : String(error));
-  } catch {
-    return new Error('Unknown error');
-  }
+// Keep sentinels private without reading a property from an arbitrary input.
+const specialKinds = new WeakMap<object, SpecialKind>();
+const special = (kind: SpecialKind, value: SpecialValue = {}): SpecialValue => {
+  specialKinds.set(value, kind);
+  return value;
 };
 
-const createSpecialValue = (
-  kind: SpecialKind,
-  options: Omit<SpecialValue, typeof SPECIAL_VALUE> = {},
-): SpecialValue => ({ [SPECIAL_VALUE]: kind, ...options });
-
-const getSpecialKind = (value: unknown): SpecialKind | undefined => {
-  if (typeof value !== 'object' || value === null) return undefined;
-  return (value as Partial<SpecialValue>)[SPECIAL_VALUE];
-};
-
-const readDescriptorValue = (descriptor: PropertyDescriptor): unknown => {
-  if ('value' in descriptor) return descriptor.value;
-  const accessors = [descriptor.get && 'Getter', descriptor.set && 'Setter']
-    .filter(Boolean)
-    .join('/');
-  return createSpecialValue('accessor', { label: accessors || 'Accessor' });
-};
-
-export const classifyValue = (value: unknown): ValueType => {
-  let specialKind: SpecialKind | undefined;
-  try {
-    specialKind = getSpecialKind(value);
-  } catch {
-    return 'unavailable';
+// Unlike instanceof, bound both cycles and traps returning a fresh proxy on every hop.
+function* prototypeChain(current: object | null) {
+  const seen = new Set<object>();
+  while (current && seen.size < 100 && !seen.has(current)) {
+    yield current;
+    seen.add(current);
+    current = Reflect.getPrototypeOf(current);
   }
-  if (specialKind) return specialKind;
-  if (value === null) return 'null';
+}
 
-  const primitiveType = typeof value;
-  if (primitiveType !== 'object' && primitiveType !== 'function') {
-    return primitiveType as ValueType;
+const dataString = (value: object, key: 'name' | 'message'): string | undefined => {
+  for (const current of prototypeChain(value)) {
+    const descriptor = Reflect.getOwnPropertyDescriptor(current, key);
+    if (descriptor) return typeof descriptor.value === 'string' ? descriptor.value : undefined;
   }
-  if (primitiveType === 'function') return 'function';
-
-  try {
-    if (Array.isArray(value)) return 'array';
-    if (value instanceof Date) return 'date';
-    if (value instanceof RegExp) return 'regexp';
-    if (value instanceof Map) return 'map';
-    if (value instanceof Set) return 'set';
-    if (value instanceof Error) return 'error';
-    if (ArrayBuffer.isView(value)) return 'typed-array';
-    return 'object';
-  } catch {
-    return 'unavailable';
-  }
+  return undefined;
 };
-
-export const isExpandableType = (type: ValueType): boolean =>
-  type === 'array' || type === 'object';
-
-const inspectCollectionInternal = (
-  value: unknown,
-  limit: number,
-  compareKeys?: KeyComparator,
-): CollectionInspection => {
-  const type = classifyValue(value);
-  const entryLimit = limit === Number.POSITIVE_INFINITY
-    ? limit
-    : Number.isFinite(limit) ? Math.max(0, Math.floor(limit)) : 0;
-
-  try {
-    if (type === 'array') {
-      const array = value as unknown[];
-      const lengthDescriptor = Reflect.getOwnPropertyDescriptor(array, 'length');
-      const size = Number(lengthDescriptor?.value ?? 0);
-      const count = Math.min(size, entryLimit);
-      const entries: CollectionEntry[] = [];
-
-      for (let index = 0; index < count; index += 1) {
-        const descriptor = Reflect.getOwnPropertyDescriptor(array, String(index));
-        entries.push({
-          key: index,
-          value: descriptor
-            ? readDescriptorValue(descriptor)
-            : createSpecialValue('hole'),
-        });
-      }
-
-      return { entries, size, hasMore: count < size };
-    }
-
-    if (type === 'object') {
-      const object = value as object;
-      const entries: CollectionEntry[] = [];
-      const sortable: Array<{ key: string; descriptor: PropertyDescriptor }> = [];
-      let size = 0;
-
-      for (const key of Reflect.ownKeys(object)) {
-        if (typeof key !== 'string') continue;
-        const descriptor = Reflect.getOwnPropertyDescriptor(object, key);
-        if (!descriptor?.enumerable) continue;
-        size += 1;
-        if (compareKeys) sortable.push({ key, descriptor });
-        else if (entries.length < entryLimit) {
-          entries.push({ key, value: readDescriptorValue(descriptor) });
-        }
-      }
-
-      if (compareKeys) {
-        sortable.sort((a, b) => compareKeys(a.key, b.key));
-        for (const property of sortable.slice(0, entryLimit)) {
-          entries.push({
-            key: property.key,
-            value: readDescriptorValue(property.descriptor),
-          });
-        }
-      }
-
-      return { entries, size, hasMore: entries.length < size };
-    }
-  } catch (error) {
-    const normalizedError = toError(error);
-    return {
-      entries: [
-        {
-          key: '[error]',
-          value: createSpecialValue('unavailable', { error: normalizedError }),
-        },
-      ],
-      size: 0,
-      hasMore: false,
-      error: normalizedError,
-    };
-  }
-
-  return { entries: [], size: 0, hasMore: false };
-};
-
-export const inspectCollection = (
-  value: unknown,
-  limit = Number.POSITIVE_INFINITY,
-): CollectionInspection => inspectCollectionInternal(value, limit);
-
-/** @internal */
-export const inspectCollectionWithComparator = (
-  value: unknown,
-  limit: number,
-  compareKeys: KeyComparator,
-): CollectionInspection => inspectCollectionInternal(value, limit, compareKeys);
 
 const safely = (read: () => string, fallback: string): string => {
   try {
@@ -180,206 +40,208 @@ const safely = (read: () => string, fallback: string): string => {
   }
 };
 
+const toError = (reason: unknown): Error => new Error(safely(() => {
+  if (classifyValue(reason) === 'error') return dataString(reason as object, 'message') ?? 'Unknown error';
+  return typeof reason === 'string' ? reason : 'Unknown error';
+}, 'Unknown error'));
+
+export const classifyValue = (value: unknown): ValueType => {
+  if (value === null) return 'null';
+  if (typeof value !== 'object') return typeof value;
+  try {
+    const kind = specialKinds.get(value);
+    if (kind) return kind;
+    if (Array.isArray(value)) return 'array';
+    if (ArrayBuffer.isView(value)) return 'typed-array';
+    for (const prototype of prototypeChain(Reflect.getPrototypeOf(value))) {
+      if (prototype === Date.prototype) return 'date';
+      if (prototype === RegExp.prototype) return 'regexp';
+      if (prototype === Map.prototype) return 'map';
+      if (prototype === Set.prototype) return 'set';
+      if (prototype === Error.prototype) return 'error';
+    }
+    return 'object';
+  } catch {
+    return 'unavailable';
+  }
+};
+
+export const isExpandableType = (type: ValueType): boolean =>
+  type === 'array' || type === 'object';
+
+export const boundedInteger = (value: number | undefined, fallback: number, minimum = 0): number =>
+  value === undefined || !Number.isFinite(value) ? fallback : Math.max(minimum, Math.floor(value));
+
+interface CollectionEntry {
+  key: JsonPathSegment;
+  value: unknown;
+}
+
+interface CollectionInspection {
+  entries: CollectionEntry[];
+  size: number;
+  hasMore: boolean;
+  error?: Error;
+}
+
+const readEntry = (object: object, key: JsonPathSegment): CollectionEntry => {
+  try {
+    const descriptor = Reflect.getOwnPropertyDescriptor(object, key);
+    if (!descriptor) return { key, value: special('hole') };
+    if ('value' in descriptor) return { key, value: descriptor.value };
+    const label = [descriptor.get && 'Getter', descriptor.set && 'Setter'].filter(Boolean).join('/');
+    return { key, value: special('accessor', { label }) };
+  } catch (error) {
+    return { key, value: special('unavailable', { error: toError(error) }) };
+  }
+};
+
+// JS's default sort compares UTF-16 units, which misorders supplementary characters.
+const compareCodePoints = (a: string, b: string): number => {
+  for (let i = 0; i < a.length && i < b.length; i++) {
+    const difference = a.codePointAt(i)! - b.codePointAt(i)!;
+    if (difference) return difference;
+  }
+  return a.length - b.length;
+};
+
+const arrayLength = (object: object): number => {
+  const length: unknown = Reflect.getOwnPropertyDescriptor(object, 'length')?.value;
+  if (typeof length !== 'number' || !Number.isInteger(length) || length < 0 || length > 0xffff_ffff) {
+    throw new Error('Invalid array length');
+  }
+  return length;
+};
+
+// Enumerate keys for size/order, but only read values when the traversal reaches them.
+export const openCollection = (object: object, sortKeys?: boolean | KeyComparator) => {
+  try {
+    const keys = Array.isArray(object) ? undefined : Object.keys(object);
+    if (sortKeys) keys?.sort(sortKeys === true ? compareCodePoints : sortKeys);
+    return {
+      size: keys?.length ?? arrayLength(object),
+      read: (index: number) => readEntry(object, keys ? keys[index] : index),
+    };
+  } catch (error) {
+    return { size: 0, error: toError(error) };
+  }
+};
+
+export const inspectCollection = (
+  value: unknown,
+  limit = Number.POSITIVE_INFINITY,
+): CollectionInspection => {
+  const entries: CollectionEntry[] = [];
+  if (!isExpandableType(classifyValue(value))) return { entries, size: 0, hasMore: false };
+  const collection = openCollection(value as object);
+  const { size, error } = collection;
+  if (error) {
+    entries.push({ key: '[error]', value: special('unavailable', { error }) });
+    return { entries, size, hasMore: false, error };
+  }
+  const count = Math.min(size, Math.floor(limit));
+  for (let i = 0; i < count; i++) entries.push(collection.read(i));
+  return { entries, size, hasMore: entries.length < size };
+};
+
+// Invoke only the built-in getter, never a shadowing property on the input.
+const intrinsic = (prototype: object, key: PropertyKey, value: unknown): unknown =>
+  Reflect.getOwnPropertyDescriptor(prototype, key)?.get?.call(value);
+
+const formatRegExp = (value: unknown): string => {
+  const flags = ['hasIndices', 'global', 'ignoreCase', 'multiline', 'dotAll', 'unicode', 'unicodeSets', 'sticky']
+    .map((key, index) => intrinsic(RegExp.prototype, key, value) ? 'dgimsuvy'[index] : '')
+    .join('');
+  return `/${intrinsic(RegExp.prototype, 'source', value)}/${flags}`;
+};
+
 export const formatValue = (
   value: unknown,
   type = classifyValue(value),
   referencePointer?: string,
 ): string => {
   switch (type) {
-    case 'null':
-      return 'null';
-    case 'string':
-      return JSON.stringify(value);
-    case 'number': {
-      const number = value as number;
-      if (Number.isNaN(number)) return 'NaN';
-      if (number === Number.POSITIVE_INFINITY) return 'Infinity';
-      if (number === Number.NEGATIVE_INFINITY) return '-Infinity';
-      if (Object.is(number, -0)) return '-0';
-      return String(number);
-    }
-    case 'boolean':
-    case 'undefined':
-      return String(value);
-    case 'bigint':
-      return `${String(value)}n`;
-    case 'symbol':
-      return safely(() => String(value), 'Symbol()');
+    case 'string': return JSON.stringify(value);
+    case 'number': return Object.is(value, -0) ? '-0' : String(value);
+    case 'bigint': return `${String(value)}n`;
     case 'function':
       return safely(() => {
-        const name = (value as (...args: never[]) => unknown).name;
+        const name = dataString(value as object, 'name');
         return name ? `[Function ${name}]` : '[Function]';
       }, '[Function]');
-    case 'date':
-      return safely(() => (value as Date).toISOString(), 'Invalid Date');
-    case 'regexp':
-      return safely(() => String(value), '[RegExp]');
-    case 'map':
-      return safely(() => `Map(${(value as Map<unknown, unknown>).size})`, 'Map');
-    case 'set':
-      return safely(() => `Set(${(value as Set<unknown>).size})`, 'Set');
+    case 'date': return safely(() => Date.prototype.toISOString.call(value), 'Invalid Date');
+    case 'regexp': return safely(() => formatRegExp(value), '[RegExp]');
+    case 'map': return safely(() => `Map(${intrinsic(Map.prototype, 'size', value)})`, 'Map');
+    case 'set': return safely(() => `Set(${intrinsic(Set.prototype, 'size', value)})`, 'Set');
     case 'error':
       return safely(() => {
         const error = value as Error;
-        return `${error.name || 'Error'}: ${error.message}`;
+        return `${dataString(error, 'name') || 'Error'}: ${dataString(error, 'message') ?? ''}`;
       }, 'Error');
     case 'typed-array':
       return safely(() => {
-        const view = value as ArrayBufferView & { length?: number };
-        const size = typeof view.length === 'number' ? view.length : view.byteLength;
-        return `${(value as object).constructor.name}(${size})`;
+        const prototype = Object.getPrototypeOf(Uint8Array.prototype);
+        const name = intrinsic(prototype, Symbol.toStringTag, value);
+        return name ? `${name}(${intrinsic(prototype, 'length', value)})`
+          : `DataView(${intrinsic(DataView.prototype, 'byteLength', value)})`;
       }, 'TypedArray');
-    case 'accessor':
-      return `[${(value as SpecialValue).label || 'Accessor'}]`;
-    case 'hole':
-      return '<empty>';
-    case 'unavailable':
-      return safely(() => {
-        const error = (value as Partial<SpecialValue>)?.error;
-        return error ? `[Unavailable: ${error.message}]` : '[Unavailable]';
-      }, '[Unavailable]');
-    case 'reference':
-      return `[Reference → ${displayPointer(referencePointer || '')}]`;
-    case 'array':
-      return `Array(${safely(() => String((value as unknown[]).length), '?')})`;
-    case 'object':
-      return 'Object';
+    case 'accessor': return `[${(value as SpecialValue).label || 'Accessor'}]`;
+    case 'hole': return '<empty>';
+    case 'unavailable': {
+      const error = specialKinds.has(value as object) && (value as SpecialValue).error;
+      return error ? `[Unavailable: ${error.message}]` : '[Unavailable]';
+    }
+    case 'reference': return `[Reference → ${displayPointer(referencePointer || '')}]`;
+    case 'array': return `Array(${safely(() => String(arrayLength(value as object)), '?')})`;
+    case 'object': return 'Object';
+    default: return String(value);
   }
 };
 
-interface Ancestor {
-  value: object;
-  pointer: string;
-  parent?: Ancestor;
-}
+export const stringifyValue = (value: unknown, options: StringifyOptions = {}): string => {
+  const maxDepth = boundedInteger(options.maxDepth, 100);
+  const maxBreadth = boundedInteger(options.maxBreadth, 10_000);
+  let remaining = boundedInteger(options.maxNodes, 100_000);
+  const ancestors = new Map<object, string>();
 
-const findAncestor = (
-  ancestor: Ancestor | undefined,
-  value: object,
-): string | undefined => {
-  let current = ancestor;
-  while (current) {
-    if (current.value === value) return current.pointer;
-    current = current.parent;
-  }
-  return undefined;
-};
+  const normalize = (input: unknown, path: JsonPath): unknown => {
+    if (remaining-- <= 0) return '[Maximum node count reached]';
+    const replacement = options.redact?.(path, input);
+    if (replacement === true) return '[Redacted]';
+    if (typeof replacement === 'string') return replacement;
 
-interface NormalizeOptions {
-  maxDepth: number;
-  maxBreadth: number;
-  budget: { remaining: number; exhausted: boolean };
-  redact?: (
-    path: JsonPath,
-    value: unknown,
-  ) => boolean | string | null | undefined;
-}
+    const type = classifyValue(input);
+    if (type === 'string' || type === 'boolean' || type === 'null') return input;
+    if (type === 'number' && Number.isFinite(input) && !Object.is(input, -0)) return input;
+    if (!isExpandableType(type)) return formatValue(input, type);
+    if (path.length >= maxDepth) return '[Maximum depth reached]';
+    const object = input as object;
+    const reference = ancestors.get(object);
+    if (reference !== undefined) return formatValue(input, 'reference', reference);
 
-const normalizeForSerialization = (
-  value: unknown,
-  path: JsonPath,
-  depth: number,
-  ancestor: Ancestor | undefined,
-  options: NormalizeOptions,
-): unknown => {
-  const redaction = options.redact?.(path, value);
-  if (redaction === true || typeof redaction === 'string') {
-    return typeof redaction === 'string' ? redaction : '[Redacted]';
-  }
-  if (options.budget.remaining <= 0) {
-    options.budget.exhausted = true;
-    return '[Maximum node count reached]';
-  }
-  options.budget.remaining -= 1;
-
-  const type = classifyValue(value);
-  if (type === 'string' || type === 'boolean' || type === 'null') return value;
-  if (type === 'number') {
-    const number = value as number;
-    return Number.isFinite(number) && !Object.is(number, -0)
-      ? number
-      : formatValue(number, type);
-  }
-  if (type === 'array' || type === 'object') {
-    if (depth >= options.maxDepth) return '[Maximum depth reached]';
-    const object = value as object;
-    const referencePointer = findAncestor(ancestor, object);
-    if (referencePointer !== undefined) {
-      return `[Reference → ${displayPointer(referencePointer)}]`;
+    const collection = openCollection(object);
+    if (collection.error) return `[Unavailable: ${collection.error.message}]`;
+    ancestors.set(object, toJsonPointer(path));
+    const result: Record<string, unknown> | unknown[] = type === 'array' ? [] : Object.create(null);
+    const count = Math.min(collection.size, maxBreadth);
+    for (let i = 0; i < count && remaining >= 0; i++) {
+      const entry = collection.read(i);
+      const child = normalize(entry.value, [...path, entry.key]);
+      if (Array.isArray(result)) result.push(child);
+      else result[entry.key] = child;
     }
-
-    const pointer = path.length === 0
-      ? ''
-      : `/${path.map(segment => String(segment).replaceAll('~', '~0').replaceAll('/', '~1')).join('/')}`;
-    const nextAncestor: Ancestor = { value: object, pointer, parent: ancestor };
-    const inspected = inspectCollection(value, options.maxBreadth);
-    if (inspected.error) return `[Unavailable: ${inspected.error.message}]`;
-
-    if (type === 'array') {
-      const result: unknown[] = [];
-      for (const entry of inspected.entries) {
-        result.push(normalizeForSerialization(
-          entry.value,
-          [...path, entry.key],
-          depth + 1,
-          nextAncestor,
-          options,
-        ));
-        if (options.budget.exhausted) break;
+    ancestors.delete(object);
+    if (remaining >= 0 && count < collection.size) {
+      const omitted = collection.size - count;
+      if (Array.isArray(result)) result.push(`[${omitted} more items]`);
+      else {
+        let key = '…';
+        while (Object.hasOwn(result, key)) key += '…';
+        result[key] = `[${omitted} more properties]`;
       }
-      if (!options.budget.exhausted && inspected.hasMore) {
-        result.push(`[${inspected.size - result.length} more items]`);
-      }
-      return result;
-    }
-
-    const result: Record<string, unknown> = Object.create(null) as Record<string, unknown>;
-    for (const entry of inspected.entries) {
-      result[String(entry.key)] = normalizeForSerialization(
-        entry.value,
-        [...path, entry.key],
-        depth + 1,
-        nextAncestor,
-        options,
-      );
-      if (options.budget.exhausted) break;
-    }
-    if (!options.budget.exhausted && inspected.hasMore) {
-      let truncationKey = '…';
-      while (Object.hasOwn(result, truncationKey)) truncationKey += '…';
-      result[truncationKey] = `[${inspected.size - inspected.entries.length} more properties]`;
     }
     return result;
-  }
+  };
 
-  return formatValue(value, type);
-};
-
-const boundedInteger = (
-  value: number | undefined,
-  fallback: number,
-  minimum: number,
-): number => {
-  if (value === undefined || !Number.isFinite(value)) return fallback;
-  return Math.max(minimum, Math.floor(value));
-};
-
-export const stringifyValue = (
-  value: unknown,
-  options: import('./types.js').StringifyOptions = {},
-): string => {
-  const normalized = normalizeForSerialization(value, [], 0, undefined, {
-    maxDepth: boundedInteger(options.maxDepth, 100, 0),
-    maxBreadth: boundedInteger(options.maxBreadth, 10_000, 0),
-    budget: {
-      remaining: boundedInteger(options.maxNodes, 100_000, 0),
-      exhausted: false,
-    },
-    redact: options.redact,
-  });
-  return JSON.stringify(
-    normalized,
-    null,
-    boundedInteger(options.space, 2, 0),
-  ) ?? 'undefined';
+  return JSON.stringify(normalize(value, []), null, boundedInteger(options.space, 2));
 };

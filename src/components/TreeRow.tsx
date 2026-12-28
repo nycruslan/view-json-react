@@ -40,40 +40,20 @@ const CopyButton = ({
   </button>
 );
 
-const getNodeName = (row: TreeRowData, rootName?: string): string => {
-  if (row.depth === 0) return rootName === '' ? '""' : rootName ?? 'root';
-  return row.key === '' ? '""' : String(row.key);
-};
-
 const getNodeDescription = (
   row: TreeRowData,
-  rootName: string | undefined,
+  name: string,
+  formatted: string,
   depthLimitedLabel: string,
 ): string => {
-  const name = getNodeName(row, rootName);
-  if (row.error) return `${name}, unavailable, ${row.error.message}`;
-  if (row.type === 'array' || row.type === 'object') {
-    const size = row.size === undefined
-      ? ''
-      : ` with ${row.size} ${row.size === 1 ? 'item' : 'items'}`;
-    const state = row.depthLimited
-      ? `, ${depthLimitedLabel}`
-      : row.expandable ? `, ${row.expanded ? 'expanded' : 'collapsed'}` : '';
-    return `${name}, ${row.type}${size}${state}`;
+  // Keep the visible key and value together so speech input can address the row.
+  if (row.error) return `${name}: unavailable, ${row.error.message}`;
+  if (row.size !== undefined) {
+    const count = `${row.size} ${row.size === 1 ? 'item' : 'items'}`;
+    const detail = row.depthLimited ? `${depthLimitedLabel}, ${count}` : count;
+    return `${name}: ${detail}, ${row.type}`;
   }
-  return `${name}, ${row.type}, ${formatValue(row.value, row.type, row.referencePointer)}`;
-};
-
-const renderName = (row: TreeRowData, rootName?: string): ReactNode => {
-  if (row.depth === 0) {
-    return rootName === undefined ? null : (
-      <span className="vjr-key">{JSON.stringify(rootName)}</span>
-    );
-  }
-  if (typeof row.key === 'number') {
-    return <span className="vjr-index">{row.key}</span>;
-  }
-  return <span className="vjr-key">{JSON.stringify(row.key)}</span>;
+  return `${name}: ${formatted}, ${row.type}`;
 };
 
 const truncateString = (value: string, limit: number): string => {
@@ -101,6 +81,7 @@ const renderCollectionValue = (row: TreeRowData): ReactNode => {
 interface TreeRowProps {
   row: TreeRowData;
   id: string;
+  name: string;
   active: boolean;
   rootName?: string;
   showObjectSize: boolean;
@@ -123,6 +104,7 @@ interface TreeRowProps {
 export const TreeRow = ({
   row,
   id,
+  name,
   active,
   rootName,
   showObjectSize,
@@ -137,9 +119,8 @@ export const TreeRow = ({
   onActivate,
   onCopy,
 }: TreeRowProps) => {
-  const name = getNodeName(row, rootName);
-  const formatted = formatValue(row.value, row.type, row.referencePointer);
   const isCollection = row.type === 'array' || row.type === 'object';
+  const formatted = isCollection ? '' : formatValue(row.value, row.type, row.referencePointer);
   const requestedStringLimit = collapseStringsAfterLength ?? 0;
   const stringLimit = Number.isFinite(requestedStringLimit)
     ? Math.max(0, Math.floor(requestedStringLimit))
@@ -159,14 +140,16 @@ export const TreeRow = ({
     type: row.type,
     path: row.path,
   });
+  const key = row.depth === 0 ? rootName : row.key;
+  const displayKey = JSON.stringify(key);
+  const labelKey = typeof key === 'string' && key ? displayKey.slice(1, -1) : name;
+  const customLabelId = customValue === undefined ? undefined : `${id}-label`;
   const defaultValue = stringCanCollapse ? (
     <button
       type="button"
       className="vjr-string-toggle"
       aria-expanded={stringExpanded}
-      aria-label={stringExpanded
-        ? labels.collapseString(name)
-        : labels.expandString(name)}
+      aria-label={`${stringExpanded ? labels.collapseString(name) : labels.expandString(name)}: ${truncatedString}`}
       title={formatted}
       tabIndex={active ? 0 : -1}
       onClick={event => {
@@ -182,6 +165,17 @@ export const TreeRow = ({
     : isCollection
       ? renderCollectionValue(row)
       : customValue === undefined ? defaultValue : customValue;
+  const content = (
+    <>
+      {key !== undefined && (
+        <>
+          <span className={typeof key === 'number' ? 'vjr-index' : 'vjr-key'}>{displayKey}</span>
+          <span className="vjr-colon">:</span>
+        </>
+      )}
+      <span className={`vjr-value vjr-value--${row.type}`}>{renderedValue}</span>
+    </>
+  );
   const isPending = copyState?.pointer === row.pointer && copyState.status === 'pending';
   const copiedKind = copyState?.pointer === row.pointer && copyState.status === 'success'
     ? copyState.kind
@@ -200,7 +194,8 @@ export const TreeRow = ({
       data-active={active || undefined}
       data-search-match={matched || undefined}
       data-depth={row.depth}
-      aria-label={getNodeDescription(row, rootName, labels.depthLimited)}
+      aria-labelledby={customLabelId}
+      aria-label={customLabelId ? undefined : getNodeDescription(row, labelKey, truncatedString, labels.depthLimited)}
       aria-level={row.depth + 1}
       aria-posinset={row.position}
       aria-setsize={row.setSize}
@@ -221,9 +216,13 @@ export const TreeRow = ({
       >
         {row.expandable ? '›' : ''}
       </span>
-      {renderName(row, rootName)}
-      {(row.depth > 0 || rootName !== undefined) && <span className="vjr-colon">:</span>}
-      <span className={`vjr-value vjr-value--${row.type}`}>{renderedValue}</span>
+      {customLabelId ? (
+        <span id={customLabelId} className="vjr-custom-label">
+          {key === undefined && <span className="vjr-sr-only">{name}:</span>}
+          {content}
+          <span className="vjr-sr-only">, {row.type}</span>
+        </span>
+      ) : content}
       {showObjectSize && row.expandable && row.size !== undefined && (
         <span className="vjr-size">{row.size}</span>
       )}

@@ -1,7 +1,7 @@
 import { getParentPointer } from './path.js';
 import { buildVisibleTree } from './tree.js';
 import type { TreeRow, TreeSearchOptions, TreeSearchResult } from './types.js';
-import { formatValue } from './value.js';
+import { boundedInteger, formatValue } from './value.js';
 
 const searchableText = (row: TreeRow): string => {
   const key = row.key === undefined ? 'root' : String(row.key);
@@ -9,11 +9,6 @@ const searchableText = (row: TreeRow): string => {
     ? `${row.type} ${row.size ?? ''}`
     : formatValue(row.value, row.type, row.referencePointer);
   return `${key} ${value}`.toLowerCase();
-};
-
-const positiveInteger = (value: number | undefined, fallback: number): number => {
-  if (value === undefined || !Number.isFinite(value)) return fallback;
-  return Math.max(1, Math.floor(value));
 };
 
 export const searchTree = (
@@ -26,11 +21,11 @@ export const searchTree = (
   const matches = new Set<string>();
   if (!normalizedQuery) return { rows: [], matches, visible, truncated: false };
 
-  const maxResults = positiveInteger(options.maxResults, 1_000);
+  const maxResults = boundedInteger(options.maxResults, 1_000, 1);
   const tree = buildVisibleTree(data, {
     isExpanded: () => true,
     maxDepth: options.maxDepth,
-    maxVisibleNodes: positiveInteger(options.maxVisitedNodes, 100_000),
+    maxVisibleNodes: boundedInteger(options.maxVisitedNodes, 100_000, 1),
     sortKeys: options.sortKeys,
   });
 
@@ -42,7 +37,7 @@ export const searchTree = (
 
     matches.add(row.pointer);
     let pointer: string | undefined = row.pointer;
-    while (pointer !== undefined) {
+    while (pointer !== undefined && !visible.has(pointer)) {
       visible.add(pointer);
       pointer = getParentPointer(pointer);
     }

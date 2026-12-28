@@ -53,7 +53,7 @@ The viewer distinguishes non-JSON values rather than rendering blanks or mislead
 
 ## Clipboard and redaction
 
-Clipboard writes are awaited. The `onCopy` callback receives `success`, `error`, `text`, `kind`, the typed path, and the original value. Redaction is applied before copied values are serialized.
+Clipboard writes are awaited. The `onCopy` callback receives `success`, `error`, `text`, `kind`, the typed path, and the original value. Built-in serialization applies redaction before copying. A custom `copy.stringify` must handle its own redaction. The visible data and the original value in `onCopy` are not redacted.
 
 <Canvas of={JsonViewerStories.CopyAndRedaction} />
 

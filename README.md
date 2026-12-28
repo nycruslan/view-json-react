@@ -165,7 +165,7 @@ By default, values can be copied and paths cannot. Clipboard writes are awaited;
 />
 ```
 
-`redact` applies to copied values, not the visible tree. It can return `true` for `[Redacted]`, return a replacement string, or return a falsey value to retain the value. Supply `copy.stringify` for complete control of value serialization.
+`redact` applies to built-in value serialization, not the visible tree or the original `value` passed to `onCopy`. Return `true` for `[Redacted]`, any string (including `''`) for a replacement, or `false`, `null`, or `undefined` to retain the value. A custom `copy.stringify` replaces the built-in serializer and must apply its own redaction. If a newer copy starts before an asynchronous formatter resolves, the older result is reported as unsuccessful and is not written.
 
 The Clipboard API normally requires HTTPS or localhost and user activation. Unsupported or denied writes are reported as failures rather than as false successes.
 
@@ -195,6 +195,8 @@ import 'view-json-react/styles.css';
   overscan={8}
 />
 ```
+
+Windowing limits mounted rows, not the in-memory tree. Increase `maxVisibleNodes` deliberately if you need more than 10,000 rows (including the root). Counting or sorting an object's own enumerable keys still requires enumerating them, even for a small row budget.
 
 Windowing uses dynamic inline positioning styles. The standard viewer itself does not inject styles and works with a strict CSP when its static stylesheet is allowed.
 
@@ -296,7 +298,7 @@ Standard `div` attributes such as `className`, `style`, `dir`, `aria-label`, and
 - Cycles are represented as references instead of recursing forever.
 - Traversal and search are bounded; serialization also limits depth, breadth, and total nodes.
 - Revoked or throwing proxies are represented as unavailable where possible. Proxy reflection traps can execute by JavaScript design, so do not treat arbitrary executable proxy objects as inert data.
-- Copy redaction happens before serialization.
+- Built-in copy redaction happens before serializing each value; replacements count toward the node budget.
 - The package has no runtime dependencies and publishes static CSS instead of injecting a `<style>` element.
 - A custom `renderValue` is application code and remains responsible for its own output safety.
 
