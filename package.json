@@ -1,6 +1,6 @@
 {
   "name": "view-json-react",
-  "version": "3.0.0",
+  "version": "3.0.1",
   "packageManager": "pnpm@12.31.0",
   "engines": {
     "node": ">=18"

@@ -6,7 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ## [Unreleased]
 
+## [3.0.1] - 2026-12-28
+
 ### Fixed
+- Preserve inherited error messages without invoking getters, and bound prototype lookups even when proxies return fresh objects.
 - Avoid shadowed getters on built-in values, count redacted values toward serialization limits, and read array entries only as traversal reaches them.
 - Honor Unicode code-point sorting and initial expansion bounds, and keep visible key/value text together in accessible names.
 - Keep keyboard focus visible in standard and windowed trees, including partial rows and changes to row height.
@@ -167,7 +170,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 - Light theme
 - TypeScript support
 
-[Unreleased]: https://github.com/nycruslan/view-json-react/compare/v3.0.0...HEAD
+[Unreleased]: https://github.com/nycruslan/view-json-react/compare/v3.0.1...HEAD
+[3.0.1]: https://github.com/nycruslan/view-json-react/compare/v3.0.0...v3.0.1
 [3.0.0]: https://github.com/nycruslan/view-json-react/compare/v2.1.3...v3.0.0
 [2.1.3]: https://github.com/nycruslan/view-json-react/compare/v2.1.2...v2.1.3
 [2.1.2]: https://github.com/nycruslan/view-json-react/compare/v2.1.1...v2.1.2
